@@ -218,11 +218,11 @@ audio_output_t *aout_New (vlc_object_t *parent)
     vlc_object_set_destructor (aout, aout_Destructor);
 
     /* Audio output module callbacks */
-    var_Create (aout, "volume", VLC_VAR_FLOAT);
+    var_Create (aout, "volume", VLC_VAR_FLOAT | VLC_VAR_DOINHERIT);
     var_AddCallback (aout, "volume", var_Copy, parent);
     var_Create (aout, "mute", VLC_VAR_BOOL | VLC_VAR_DOINHERIT);
     var_AddCallback (aout, "mute", var_Copy, parent);
-    var_Create (aout, "device", VLC_VAR_STRING);
+    var_Create (aout, "device", VLC_VAR_STRING | VLC_VAR_DOINHERIT);
     var_AddCallback (aout, "device", var_CopyDevice, parent);
     /* TODO: 3.0 HACK: only way to signal DTS_HD to aout modules. */
     var_Create (aout, "dtshd", VLC_VAR_BOOL);
@@ -372,7 +372,6 @@ void aout_Destroy (audio_output_t *aout)
     var_DelCallback (aout, "audio-filter", FilterCallback, NULL);
     var_DelCallback (aout, "device", var_CopyDevice, aout->obj.parent);
     var_DelCallback (aout, "mute", var_Copy, aout->obj.parent);
-    var_SetFloat (aout, "volume", -1.f);
     var_DelCallback (aout, "volume", var_Copy, aout->obj.parent);
     var_DelCallback (aout, "stereo-mode", StereoModeCallback, NULL);
     vlc_object_release (aout);

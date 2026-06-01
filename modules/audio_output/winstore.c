@@ -62,7 +62,8 @@ struct aout_sys_t
     wchar_t* requested_device;
     wchar_t* default_device; // read once on open
 
-    float gain;
+    float volume;
+    bool mute;
 
     // IActivateAudioInterfaceCompletionHandler interface
     IActivateAudioInterfaceCompletionHandler client_locator;
@@ -277,75 +278,23 @@ static void ResetInvalidatedClient(audio_output_t *aout, HRESULT hr)
 static int VolumeSet(audio_output_t *aout, float vol)
 {
     aout_sys_t *sys = aout->sys;
-    if( unlikely( sys->client == NULL ) )
-        return VLC_EGENERIC;
-    HRESULT hr;
-    ISimpleAudioVolume *pc_AudioVolume = NULL;
+    sys->volume = vol;
 
-    float linear_vol = vol * vol * vol; /* ISimpleAudioVolume is tapered linearly. */
-
-    if (linear_vol > 1.f)
-    {
-        sys->gain = linear_vol;
-        linear_vol = 1.f;
-    }
-    else
-        sys->gain = 1.f;
-
-    aout_GainRequest(aout, sys->gain);
-
-    hr = IAudioClient_GetService(sys->client, &IID_ISimpleAudioVolume, &pc_AudioVolume);
-    if (FAILED(hr))
-    {
-        msg_Err(aout, "cannot get volume service (error 0x%lx)", hr);
-        goto done;
-    }
-
-    hr = ISimpleAudioVolume_SetMasterVolume(pc_AudioVolume, linear_vol, NULL);
-    if (FAILED(hr))
-    {
-        msg_Err(aout, "cannot set volume (error 0x%lx)", hr);
-        goto done;
-    }
-
+    aout_GainRequest(aout, sys->mute ? 0.0f : powf(vol, 3.0f));
     aout_VolumeReport(aout, vol);
 
-done:
-    if (pc_AudioVolume)
-        ISimpleAudioVolume_Release(pc_AudioVolume);
-
-    return SUCCEEDED(hr) ? 0 : -1;
+    return 0;
 }
 
 static int MuteSet(audio_output_t *aout, bool mute)
 {
     aout_sys_t *sys = aout->sys;
-    if( unlikely( sys->client == NULL ) )
-        return VLC_EGENERIC;
-    HRESULT hr;
-    ISimpleAudioVolume *pc_AudioVolume = NULL;
+    sys->mute = mute;
 
-    hr = IAudioClient_GetService(sys->client, &IID_ISimpleAudioVolume, &pc_AudioVolume);
-    if (FAILED(hr))
-    {
-        msg_Err(aout, "cannot get volume service (error 0x%lx)", hr);
-        goto done;
-    }
-
-    hr = ISimpleAudioVolume_SetMute(pc_AudioVolume, mute, NULL);
-    if (FAILED(hr))
-    {
-        msg_Err(aout, "cannot set mute (error 0x%lx)", hr);
-        goto done;
-    }
-
+    aout_GainRequest(aout, mute ? 0.0f : powf(sys->volume, 3.0f));
     aout_MuteReport(aout, mute);
 
-done:
-    if (pc_AudioVolume)
-        ISimpleAudioVolume_Release(pc_AudioVolume);
-
-    return SUCCEEDED(hr) ? 0 : -1;
+    return 0;
 }
 
 static int TimeGet(audio_output_t *aout, vlc_tick_t *restrict delay)
@@ -503,40 +452,9 @@ static int Start(audio_output_t *aout, audio_sample_format_t *restrict fmt)
     }
 
     // Report the initial volume and mute status to the core
-    if (sys->client != NULL)
-    {
-        ISimpleAudioVolume* pc_AudioVolume = NULL;
-
-        hr = IAudioClient_GetService(sys->client, &IID_ISimpleAudioVolume, &pc_AudioVolume);
-        if (FAILED(hr))
-        {
-            msg_Err(aout, "cannot get volume service (error 0x%lx)", hr);
-            goto done;
-        }
-
-        float vol;
-        hr = ISimpleAudioVolume_GetMasterVolume(pc_AudioVolume, &vol);
-        if (FAILED(hr))
-        {
-            msg_Err(aout, "cannot get initial volume (error 0x%lX)", hr);
-            goto done;
-        }
-
-        WINBOOL mute;
-        hr = ISimpleAudioVolume_GetMute(pc_AudioVolume, &mute);
-        if (FAILED(hr))
-        {
-            msg_Err(aout, "cannot get initial mute (error 0x%lX)", hr);
-            goto done;
-        }
-
-        aout_VolumeReport(aout, cbrtf(vol * sys->gain));
-        aout_MuteReport(aout, mute != 0);
-
-    done:
-        if (pc_AudioVolume)
-            ISimpleAudioVolume_Release(pc_AudioVolume);
-    }
+    aout_GainRequest(aout, sys->mute ? 0.0f : powf(sys->volume, 3.0f));
+    aout_VolumeReport(aout, sys->volume);
+    aout_MuteReport(aout, sys->mute);
 
     LeaveCriticalSection(&sys->lock);
     LeaveMTA();
@@ -602,7 +520,8 @@ static int Open(vlc_object_t *obj)
     sys->requested_device = sys->default_device;
     sys->acquired_device = NULL;
     sys->client_locator = (IActivateAudioInterfaceCompletionHandler) { &MMDeviceLocator_vtable };
-    sys->gain = 1.f;
+    sys->volume = aout_VolumeGet(aout);
+    sys->mute = aout_MuteGet(aout);
 
     aout->sys = sys;
     sys->stream = NULL;
