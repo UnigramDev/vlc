@@ -318,8 +318,8 @@ done:
 
     if (module != NULL)
     {
-        msg_Dbg (obj, "using %s module \"%s\"", capability,
-                 module_get_object (module));
+        msg_Dbg (obj, "using %s module \"%s\" from %s", capability,
+                 module_get_object (module), module->plugin->path);
         vlc_object_set_name (obj, module_get_object (module));
     }
     else
