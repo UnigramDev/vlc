@@ -75,11 +75,8 @@ static int Control(stream_t *access, int query, va_list args)
     switch (query)
     {
         case STREAM_CAN_SEEK:
-            *va_arg(args, bool *) = sys->seek_cb != NULL;
-            break;
-
         case STREAM_CAN_FASTSEEK:
-            *va_arg(args, bool *) = false;
+            *va_arg(args, bool *) = sys->seek_cb != NULL;
             break;
 
         case STREAM_CAN_PAUSE:
