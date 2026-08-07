@@ -516,6 +516,20 @@ ${SCRIPT_PATH}/configure.sh --host=$TRIPLET --with-contrib=../contrib/$CONTRIB_P
 info "Compiling"
 make -j$JOBS
 
+# -r selects release mode and an installer at the same time, but -z builds libvlc
+# without the GUI, so there is no vlc.exe for the NSIS script to package and
+# package-win32-exe fails on "File: vlc.exe -> no files found" after an otherwise
+# complete build.
+#
+# package-win32 pulls that in, so it cannot be used here, but it is also what stages
+# the distribution tree. package-win-strip is the part that produces $(win32_destdir)
+# without going near NSIS, which is what a libvlc-only build actually wants.
+if [ -n "$DISABLEGUI" ] && [ -n "$INSTALLER" ]; then
+    info "Built without the GUI: staging the distribution, skipping the installer"
+    make package-win-strip
+    INSTALLER=""
+fi
+
 if [ "$INSTALLER" = "n" ]; then
 make package-win32-debug-7zip
 make -j$JOBS package-win32 package-msi
