@@ -104,12 +104,36 @@ typedef struct aout_stream_sys
     unsigned block_align;
     UINT64 written; /**< Frames written to the buffer */
     UINT32 frames; /**< Total buffer size (frames) */
+    unsigned magic; /**< WASAPI_SYS_MAGIC while the stream is live */
+    unsigned gen; /**< Stream instance, to pair Start and Stop in the logs */
 } aout_stream_sys_t;
 
+
+/* Stamped into aout_stream_sys_t while the stream is live. The reported
+ * crashes fault inside GetService and inside memcpy without any failing
+ * HRESULT first, which is what a call arriving after Stop() freed sys would
+ * look like -- so recognise that case instead of dereferencing whatever the
+ * allocator has since put there. */
+#define WASAPI_SYS_MAGIC 0x57415331 /* 'WAS1' */
+
+static bool StreamGone(aout_stream_t *s, const char *what)
+{
+    aout_stream_sys_t *sys = s->sys;
+
+    if (likely(sys != NULL && sys->magic == WASAPI_SYS_MAGIC))
+        return false;
+
+    msg_Err(s, "%s on a stream that is already gone (sys=%p, magic=0x%08x)",
+            what, (void *)sys, (sys != NULL) ? sys->magic : 0);
+    return true;
+}
 
 /*** VLC audio output callbacks ***/
 static HRESULT TimeGet(aout_stream_t *s, vlc_tick_t *restrict delay)
 {
+    if (unlikely(StreamGone(s, "TimeGet")))
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+
     aout_stream_sys_t *sys = s->sys;
     void *pv;
     UINT64 pos, qpcpos, freq;
@@ -149,6 +173,12 @@ static HRESULT TimeGet(aout_stream_t *s, vlc_tick_t *restrict delay)
 
 static HRESULT Play(aout_stream_t *s, block_t *block)
 {
+    if (unlikely(StreamGone(s, "Play")))
+    {
+        block_Release(block);
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+    }
+
     aout_stream_sys_t *sys = s->sys;
     void *pv;
     HRESULT hr;
@@ -189,6 +219,20 @@ static HRESULT Play(aout_stream_t *s, block_t *block)
         }
 
         const size_t copy = frames * sys->block_align;
+
+        /* frames is clamped to i_nb_samples, never to what the block actually
+         * holds, so a block whose sample count and byte count disagree is read
+         * past its end -- and i_buffer -= copy below then underflows. */
+        if (unlikely(copy > block->i_buffer))
+        {
+            msg_Err(s, "short block: need %u bytes, have %u "
+                    "(frames=%"PRIu32", align=%u, samples=%u, gen=%u)",
+                    (unsigned)copy, (unsigned)block->i_buffer, frames,
+                    sys->block_align, block->i_nb_samples, sys->gen);
+            hr = E_FAIL;
+            IAudioRenderClient_ReleaseBuffer(render, 0, 0);
+            break;
+        }
 
         memcpy(dst, block->p_buffer, copy);
         hr = IAudioRenderClient_ReleaseBuffer(render, frames, 0);
@@ -622,6 +666,12 @@ static HRESULT Start(aout_stream_t *s, audio_sample_format_t *restrict pfmt,
     CoTaskMemFree(pwf_mix);
     *pfmt = fmt;
     sys->written = 0;
+
+    static unsigned gen_counter = 0;
+    sys->gen = ++gen_counter;
+    sys->magic = WASAPI_SYS_MAGIC;
+    msg_Dbg(s, "stream %u started (client=%p)", sys->gen, (void *)sys->client);
+
     s->sys = sys;
     s->time_get = TimeGet;
     s->play = Play;
@@ -643,6 +693,12 @@ static HRESULT Stop(aout_stream_t *s)
     IAudioClient_Stop(sys->client); /* should not be needed */
     IAudioClient_Release(sys->client);
 
+    msg_Dbg(s, "stream %u stopped", sys->gen);
+
+    /* Poison and detach before freeing, so a late TimeGet or Play reports the
+     * stream as gone rather than reading recycled memory. */
+    sys->magic = 0;
+    s->sys = NULL;
     free(sys);
     return S_OK;
 }
